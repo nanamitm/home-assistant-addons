@@ -39,12 +39,21 @@ const genreMeta={
 const api = path => new URL(path, document.baseURI)
 const {pad,localDate,variableTimeline}=window.JkEpgUi
 const genreKey=code=>window.JkEpgUi.genreKey(code,genreMeta)
+let loadAbort=null
 function broadcastToday(){const d=new Date();if(d.getHours()<5)d.setDate(d.getDate()-1);return localDate(d)}
-function shift(days){const [y,m,d]=dateInput.value.split('-').map(Number), value=new Date(y,m-1,d);value.setDate(value.getDate()+days);dateInput.value=localDate(value);load()}
+function shift(days){
+  const baseText=/^\d{4}-\d{2}-\d{2}$/.test(dateInput.value)?dateInput.value:(schedule?.date||broadcastToday())
+  const [y,m,d]=baseText.split('-').map(Number), value=new Date(y,m-1,d)
+  value.setDate(value.getDate()+days);dateInput.value=localDate(value);load(dateInput.value)
+}
 function showCurrentTime(){
-  const today=broadcastToday();scrollToNowRequested=true
-  if(dateInput.value===today&&schedule?.date===today)render()
-  else{dateInput.value=today;load()}
+  scrollToNowRequested=true
+  const now=Date.now()
+  if(schedule&&now>=new Date(schedule.startAt).getTime()&&now<new Date(schedule.endAt).getTime()){
+    dateInput.value=schedule.date;render()
+  }else{
+    load(null)
+  }
 }
 function showProgramDetails(program,channel){
   const start=new Date(program.startAt),end=new Date(program.endAt),minutes=Math.max(0,Math.round((end-start)/60000))
@@ -57,14 +66,28 @@ function showProgramDetails(program,channel){
   $('program-dialog').showModal()
 }
 
-async function load(){
+async function load(requestedDate=dateInput.value){
+  if(loadAbort)loadAbort.abort()
+  const controller=typeof AbortController!=='undefined'?new AbortController():null
+  loadAbort=controller
+  loading.textContent='番組表を読み込んでいます…'
   loading.hidden=false;guide.hidden=true;$('now-next').hidden=true;status.textContent='取得中…'
   try{
-    const response=await fetch(api(`api/programs/schedule?date=${encodeURIComponent(dateInput.value)}`),{cache:'no-store'})
+    const query=requestedDate?`api/programs/schedule?date=${encodeURIComponent(requestedDate)}`:'api/programs/schedule'
+    const response=await fetch(api(query),{cache:'no-store',signal:controller?.signal})
     if(!response.ok)throw new Error(`${response.status} ${response.statusText}`)
-    schedule=await response.json(); buildChannels(); buildGenres(); render(); fetchEpgStatus()
+    const data=await response.json()
+    if(loadAbort!==controller)return
+    schedule=data
+    if(schedule.date)dateInput.value=schedule.date
+    buildChannels(); buildGenres(); render(); fetchEpgStatus()
     status.textContent=schedule.loaded?`更新 ${schedule.updatedAt?new Date(schedule.updatedAt).toLocaleTimeString('ja-JP'):'キャッシュ'}`:'データなし'
-  }catch(error){loading.textContent=`取得失敗: ${error.message}`;status.textContent='エラー';return}
+  }catch(error){
+    if(error?.name==='AbortError')return
+    loading.textContent=`取得失敗: ${error.message}`;status.textContent='エラー';return
+  }finally{
+    if(loadAbort===controller)loadAbort=null
+  }
   loading.hidden=true
 }
 const statusTime=value=>value?new Date(value).toLocaleString('ja-JP'):'—'
@@ -94,6 +117,7 @@ function orderedChannels(){
   return [...schedule.channels].sort((a,b)=>Number(favoriteChannels.has(b.video))-Number(favoriteChannels.has(a.video))||(positions.get(a.video)??9999)-(positions.get(b.video)??9999))
 }
 function buildChannels(){
+  if(!schedule)return
   const available=new Set(schedule.channels.map(channel=>channel.video))
   if(!channelSelectionInitialized){for(const video of available)selectedChannels.add(video);channelSelectionInitialized=true;saveChannelSelection()}
   else{let changed=false;for(const video of [...selectedChannels])if(!available.has(video)){selectedChannels.delete(video);changed=true}if(changed)saveChannelSelection()}
@@ -122,6 +146,7 @@ function updateChannelFilterSummary(){
   $('channel-filter-summary').textContent=count===total?`全${total}局`:`表示 ${count}/${total}局`
 }
 function selectChannelGroup(group){
+  if(!schedule)return
   selectedChannels.clear()
   for(const channel of schedule.channels){
     if(group==='all'||(group==='terrestrial'&&!channel.bs)||(group==='bs'&&channel.bs))selectedChannels.add(channel.video)
@@ -129,6 +154,7 @@ function selectChannelGroup(group){
   $('band').value='all';saveChannelSelection();buildChannels();render()
 }
 function moveChannel(video,delta){
+  if(!schedule)return
   const favorite=favoriteChannels.has(video),group=channelOrder.filter(item=>favoriteChannels.has(item)===favorite)
   const index=group.indexOf(video),target=index+delta
   if(index<0||target<0||target>=group.length)return
@@ -137,9 +163,10 @@ function moveChannel(video,delta){
   saveChannelPreferences();buildChannels();render()
 }
 function buildGenres(){
+  if(!schedule)return
   const genres=new Map()
   schedule.channels.forEach(c=>c.programs.forEach(p=>{const value=p.genreCode||'__unknown__',meta=genreMeta[genreKey(p.genreCode)];genres.set(value,p.genreName||meta.name)}))
-  let changed=false;for(const value of [...selectedGenres])if(!genres.has(value)){selectedGenres.delete(value);changed=true}if(changed)saveGenreSelection()
+  for(const value of selectedGenres){if(!genres.has(value)){const meta=genreMeta[genreKey(value==='__unknown__'?null:value)];genres.set(value,meta.name)}}
   const options=$('genre-filter-options');options.innerHTML=''
   for(const [value,name] of [...genres].sort((a,b)=>genreKey(a[0]).localeCompare(genreKey(b[0])))){
     const meta=genreMeta[genreKey(value)],label=document.createElement('label');label.className=`genre-filter-option ${meta.className}`
@@ -160,6 +187,7 @@ function updateGenreFilterSummary(genres){
   $('genre-filter-clear').disabled=names.length===0
 }
 function render(){
+  if(!schedule)return
   const band=$('band').value
   const channels=orderedChannels()
     .filter(c=>selectedChannels.has(c.video)&&(!favoriteOnly||favoriteChannels.has(c.video))&&(band==='all'||(band==='bs')===c.bs))
@@ -219,7 +247,12 @@ function renderNowNext(channels,matchesProgram){
   if(!channels.length)container.innerHTML='<div class="message">表示するチャンネルがありません</div>'
 }
 function setViewMode(mode){
-  viewMode=mode;$('view-guide').classList.toggle('active',mode==='guide');$('view-now-next').classList.toggle('active',mode==='now-next');render()
+  viewMode=mode;$('view-guide').classList.toggle('active',mode==='guide');$('view-now-next').classList.toggle('active',mode==='now-next')
+  if(mode==='now-next'){
+    const now=Date.now()
+    if(!schedule||now<new Date(schedule.startAt).getTime()||now>=new Date(schedule.endAt).getTime()){showCurrentTime();return}
+  }
+  render()
 }
 function escapeHtml(s){const e=document.createElement('span');e.textContent=s;return e.innerHTML}
-dateInput.value=broadcastToday();$('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('today').onclick=showCurrentTime;$('now').onclick=showCurrentTime;$('reload').onclick=load;$('epg-refresh').onclick=refreshEpg;$('view-guide').onclick=()=>setViewMode('guide');$('view-now-next').onclick=()=>setViewMode('now-next');dateInput.onchange=load;$('band').onchange=render;$('program-search').oninput=event=>{searchQuery=event.target.value.trim().toLocaleLowerCase('ja');render()};$('favorite-only').onchange=event=>{favoriteOnly=event.target.checked;saveChannelPreferences();render()};$('genre-filter-clear').onclick=()=>{selectedGenres.clear();saveGenreSelection();buildGenres();render()};$('dialog-close').onclick=()=>$('program-dialog').close();$('program-dialog').onclick=event=>{if(event.target===$('program-dialog'))$('program-dialog').close()};document.querySelectorAll('[data-channel-selection]').forEach(button=>button.onclick=()=>selectChannelGroup(button.dataset.channelSelection));load()
+dateInput.value=broadcastToday();$('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('today').onclick=showCurrentTime;$('now').onclick=showCurrentTime;$('reload').onclick=()=>load(dateInput.value);$('epg-refresh').onclick=refreshEpg;$('view-guide').onclick=()=>setViewMode('guide');$('view-now-next').onclick=()=>setViewMode('now-next');dateInput.onchange=()=>load(dateInput.value);$('band').onchange=render;$('program-search').oninput=event=>{searchQuery=event.target.value.trim().toLocaleLowerCase('ja');render()};$('favorite-only').onchange=event=>{favoriteOnly=event.target.checked;saveChannelPreferences();render()};$('genre-filter-clear').onclick=()=>{selectedGenres.clear();saveGenreSelection();buildGenres();render()};$('dialog-close').onclick=()=>$('program-dialog').close();$('program-dialog').onclick=event=>{if(event.target===$('program-dialog'))$('program-dialog').close()};document.querySelectorAll('[data-channel-selection]').forEach(button=>button.onclick=()=>selectChannelGroup(button.dataset.channelSelection));load(null)

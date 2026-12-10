@@ -5,9 +5,17 @@
         "title": "JK EPG",
         "description": "JK EPGアドオンへ接続します。",
         "data": {"url": "アドオンURL"}
+      },
+      "reconfigure": {
+        "title": "JK EPG の再設定",
+        "description": "JK EPGアドオンのURLを変更します。",
+        "data": {"url": "アドオンURL"}
       }
     },
     "error": {"cannot_connect": "アドオンへ接続できません。"},
-    "abort": {"already_configured": "JK EPGは設定済みです。"}
+    "abort": {
+      "already_configured": "JK EPGは設定済みです。",
+      "reconfigure_successful": "JK EPGの設定を更新しました。"
+    }
   }
 }
