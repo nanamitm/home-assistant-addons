@@ -38,10 +38,10 @@ schema:
   mode: list(server|headless)
   port: port
   websocket_port: port
-  bind_address: str?
   log_level: list(debug|info|warning|error)
   # Everything below is passed to server mode only; headless mode is configured
   # from the browser client it serves.
+  bind_address: str?
   device_serial: str?
   samplerate: float?
   centerfrequency: float?
