@@ -54,7 +54,8 @@ ARIB_PALETTE: tuple[tuple[int, int, int, int], ...] = (
 
 COLOR_TYPE_INDEXED = 3
 IHDR_LENGTH = 13
-# IHDR の本体は 幅4 + 高さ4 + ビット深度1 の次がカラータイプ。
+# IHDR の本体は 幅4 + 高さ4 の次がビット深度(1)、その次がカラータイプ(1)。
+IHDR_BIT_DEPTH_OFFSET = 8
 IHDR_COLOR_TYPE_OFFSET = 9
 
 
@@ -71,8 +72,23 @@ def _chunk(kind: bytes, body: bytes) -> bytes:
     )
 
 
-_PLTE = _chunk(b"PLTE", bytes(v for r, g, b, _a in ARIB_PALETTE for v in (r, g, b)))
-_TRNS = _chunk(b"tRNS", bytes(a for _r, _g, _b, a in ARIB_PALETTE))
+def _palette_chunks_for_depth(bit_depth: int) -> tuple[bytes, bytes]:
+    if bit_depth not in (1, 2, 4, 8):
+        raise AribPngError(f"インデックスカラーで未対応のビット深度です: {bit_depth}")
+    max_entries = 1 << bit_depth
+    if max_entries <= len(ARIB_PALETTE):
+        entries = ARIB_PALETTE[:max_entries]
+    else:
+        # ARIB STD-B21: インデックス 128 以上は 8 (完全透明) として扱う
+        entries = ARIB_PALETTE + (ARIB_PALETTE[8],) * (max_entries - len(ARIB_PALETTE))
+    plte = _chunk(b"PLTE", bytes(v for r, g, b, _a in entries for v in (r, g, b)))
+    trns = _chunk(b"tRNS", bytes(a for _r, _g, _b, a in entries))
+    return plte, trns
+
+
+_PALETTE_CHUNKS: dict[int, tuple[bytes, bytes]] = {
+    depth: _palette_chunks_for_depth(depth) for depth in (1, 2, 4, 8)
+}
 
 
 def to_browser_png(data: bytes) -> bytes:
@@ -97,15 +113,23 @@ def to_browser_png(data: bytes) -> bytes:
             return data
         parts.append(data[offset:end])
         if kind == b"IHDR":
+            if inserted:
+                raise AribPngError("IHDR が重複しています")
             if length != IHDR_LENGTH:
                 raise AribPngError("IHDR の長さが不正です")
             if data[offset + 8 + IHDR_COLOR_TYPE_OFFSET] != COLOR_TYPE_INDEXED:
                 return data
-            parts.append(_PLTE)
-            parts.append(_TRNS)
+            bit_depth = data[offset + 8 + IHDR_BIT_DEPTH_OFFSET]
+            if bit_depth not in _PALETTE_CHUNKS:
+                raise AribPngError(f"インデックスカラーで未対応のビット深度です: {bit_depth}")
+            plte, trns = _PALETTE_CHUNKS[bit_depth]
+            parts.append(plte)
+            parts.append(trns)
             inserted = True
         offset = end
 
+    if offset != len(data):
+        raise AribPngError("末尾に不完全なチャンクがあります")
     if not inserted:
         raise AribPngError("IHDR がありません")
     return b"".join(parts)

@@ -266,6 +266,10 @@ def _parse_event(key: ServiceKey, body: _Reader, parent: _Reader) -> EpgEvent:
         is_following=bool(flags & FLAG_FOLLOWING),
         is_common_event=bool(flags & FLAG_COMMON_EVENT),
     )
+    try:
+        _ = event.end
+    except OverflowError as error:
+        raise EpgParseError(f"番組の終了日時が範囲外です: {error}") from error
     body.require_end("Event")
 
     while parent.remaining:

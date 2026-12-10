@@ -259,8 +259,13 @@ class Store:
             if entry is None:
                 return None
             path = self._blob_path(key)
+            try:
+                f = open(path, "rb")
+            except OSError as e:
+                LOG.error("%s を読めませんでした: %s", path, e)
+                return None
         try:
-            with open(path, "rb") as f:
+            with f:
                 return entry, f.read()
         except OSError as e:
             LOG.error("%s を読めませんでした: %s", path, e)
@@ -320,13 +325,13 @@ class Store:
             self._save_index()
             return True
 
-    def purge_older_than(self, days: int) -> int:
-        """指定日数以上更新されていないサービスを削除する"""
+    def purge_older_than(self, days: int) -> list[ServiceKey]:
+        """指定日数以上更新されていないサービスを削除し、削除したキー一覧を返す"""
         if days <= 0:
-            return 0
+            return []
 
         limit = time.time() - days * 24 * 60 * 60
-        removed = 0
+        removed: list[ServiceKey] = []
 
         with self._lock:
             for key in list(self._entries):
@@ -341,12 +346,12 @@ class Store:
                         os.remove(path)
                     except OSError:
                         pass
-                    removed += 1
+                    removed.append(key)
             if removed:
                 self._save_index()
 
         if removed:
-            LOG.info("%d 日以上更新のない %d サービスを削除しました。", days, removed)
+            LOG.info("%d 日以上更新のない %d サービスを削除しました。", days, len(removed))
 
         return removed
 
@@ -751,20 +756,31 @@ class LogoStore:
             converted = self._converted.get(key)
             if converted is not None:
                 return converted, item["version"]
+            expected_version = item["version"]
+            try:
+                file = open(self._path(key), "rb")
+            except OSError as exc:
+                LOG.warning("%s のロゴを読めません: %s", key, exc)
+                return None
 
         try:
-            with open(self._path(key), "rb") as file:
+            with file:
                 converted = arib_png.to_browser_png(file.read())
         except (OSError, arib_png.AribPngError) as exc:
             LOG.warning("%s のロゴを読めません: %s", key, exc)
             return None
 
         with self._lock:
-            self._converted[key] = converted
             item = self._items.get(key)
             if item is None:
                 return None
-            return converted, item["version"]
+            if item["version"] == expected_version and key not in self._converted:
+                self._converted[key] = converted
+                return converted, expected_version
+            cached = self._converted.get(key)
+            if cached is not None:
+                return cached, item["version"]
+            return converted, expected_version
 
     def list_logos(self) -> list[tuple[LogoKey, dict[str, Any]]]:
         with self._lock:
@@ -773,6 +789,11 @@ class LogoStore:
     def has(self, key: LogoKey) -> bool:
         with self._lock:
             return key in self._items
+
+    def get_version(self, key: LogoKey) -> Optional[int]:
+        with self._lock:
+            item = self._items.get(key)
+            return item["version"] if item is not None else None
 
 
 class RunnerStore:
@@ -991,8 +1012,10 @@ class GuideCache:
             error = str(exc)
             LOG.warning("%s の番組表データを解析できません: %s", key, exc)
 
+        current = self._store.get_entry(key)
         with self._lock:
-            self._cache[key] = (entry.etag, parsed, error)
+            if current is not None and current.etag == entry.etag:
+                self._cache[key] = (entry.etag, parsed, error)
         return entry, parsed, error
 
     # 同じ TS の基準サービスから何番目までを枝番として扱うか。
@@ -1185,7 +1208,11 @@ class GuideCache:
         _parsed, starts, longest = index
         if starts is None:
             return parsed.events
-        lo = bisect.bisect_left(starts, first - longest)
+        try:
+            search_from = first - longest
+        except OverflowError:
+            search_from = datetime.min.replace(tzinfo=first.tzinfo)
+        lo = bisect.bisect_left(starts, search_from)
         hi = bisect.bisect_left(starts, last)
         return parsed.events[lo:hi]
 
@@ -1228,11 +1255,12 @@ class GuideCache:
         if not metadata.has_logo:
             return None
         key = LogoKey(metadata.key.nid, metadata.logo_id, metadata.logo_type)
-        if not self._logos.has(key):
+        version = self._logos.get_version(key)
+        if version is None:
             return None
         return (
             f"/api/logo/{metadata.key.nid}/{metadata.logo_id}/{metadata.logo_type}"
-            f"?v={metadata.logo_version}"
+            f"?v={version}"
         )
 
     def _sort_key(self, entry: Entry) -> tuple[Any, ...]:
@@ -1367,7 +1395,29 @@ def parse_guide_range(query: str) -> tuple[datetime, datetime]:
         # TVTest の既定に近い朝4時区切り。UI 側は from を指定して変更できる。
         first = day.replace(hour=4, tzinfo=epg_parser.JST)
 
-    return first, first + timedelta(hours=hours)
+    try:
+        last = first + timedelta(hours=hours)
+    except OverflowError as exc:
+        raise ValueError("指定された期間が範囲外です") from exc
+    return first, last
+
+
+def _etag_matches(header_value: Optional[str], etag: str) -> bool:
+    """RFC 9110 weak ETag comparison for If-None-Match on GET/HEAD."""
+    if not header_value:
+        return False
+    target = etag.strip()
+    if target.startswith("W/"):
+        target = target[2:]
+    for part in header_value.split(","):
+        token = part.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:]
+        if token == target:
+            return True
+    return False
 
 
 def _query_flag(query: str, name: str, expected: str) -> bool:
@@ -1684,7 +1734,7 @@ class Handler(BaseHTTPRequestHandler):
         # no-cache: ブラウザは毎回 If-None-Match で確かめ、変わっていなければ
         # 304 だけを受け取る(数 MB の本文を送り直さない)
         headers = {"ETag": etag, "Cache-Control": "no-cache"}
-        if self.headers.get("If-None-Match") == etag:
+        if _etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(HTTPStatus.NOT_MODIFIED)
             for name, value in headers.items():
                 self.send_header(name, value)
@@ -1786,8 +1836,9 @@ class Handler(BaseHTTPRequestHandler):
 
         png, version = result
         etag = f'"{key}-{version}"'
-        if self.headers.get("If-None-Match") == etag:
+        if _etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("Cache-Control", "public, max-age=86400")
             self.send_header("ETag", etag)
             self.end_headers()
             return
@@ -1830,7 +1881,7 @@ class Handler(BaseHTTPRequestHandler):
 
         entry, blob = result
 
-        if self.headers.get("If-None-Match") == entry.etag:
+        if _etag_matches(self.headers.get("If-None-Match"), entry.etag):
             self._send(HTTPStatus.NOT_MODIFIED, b"", "application/octet-stream",
                        {"ETag": entry.etag})
             return
@@ -2313,10 +2364,21 @@ def make_server(port: int, context: Context, require_token: bool) -> ThreadingHT
     return Server(("0.0.0.0", port), handler)
 
 
-def purge_loop(store: Store, days: int, stop: threading.Event) -> None:
+def purge_expired(context: Context, days: int) -> list[ServiceKey]:
+    removed = context.store.purge_older_than(days)
+    for key in removed:
+        context.guide.invalidate(key)
+        context.metadata.remove(key)
+        context.bus.publish(
+            {"type": "deleted", "nid": key.nid, "tsid": key.tsid, "sid": key.sid}
+        )
+    return removed
+
+
+def purge_loop(context: Context, days: int, stop: threading.Event) -> None:
     while not stop.wait(6 * 60 * 60):
         try:
-            store.purge_older_than(days)
+            purge_expired(context, days)
         except Exception:
             LOG.exception("古いデータの削除に失敗しました。")
 
@@ -2346,9 +2408,8 @@ def main() -> int:
     retention_days = env_int("EPGSYNC_RETENTION_DAYS", 14)
 
     store = Store(data_dir)
-    store.purge_older_than(retention_days)
-
     context = Context(store, EventBus(), token)
+    purge_expired(context, retention_days)
 
     api_server = make_server(api_port, context, require_token=True)
     LOG.info("API を 0.0.0.0:%d で待ち受けます%s。", api_port,
@@ -2364,7 +2425,7 @@ def main() -> int:
 
     threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
     threads.append(
-        threading.Thread(target=purge_loop, args=(store, retention_days, stop), daemon=True)
+        threading.Thread(target=purge_loop, args=(context, retention_days, stop), daemon=True)
     )
     for t in threads:
         t.start()
