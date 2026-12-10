@@ -11,7 +11,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 from gpsd_client import GpsdClient
 from mqtt_publisher import DOP_FIELDS, MqttPublisher, env_bool, positioning_quality
 
@@ -21,6 +21,7 @@ STATIC_DIR = Path(__file__).with_name("static")
 INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 # A browser that stops reading must not hold the gpsd read loop open forever.
 SEND_TIMEOUT = 5.0
+HANDSHAKE_CLASSES = frozenset({"VERSION", "WATCH", "DEVICES", "DEVICE"})
 
 
 class XgpsService:
@@ -69,6 +70,15 @@ class XgpsService:
 
     async def stop(self, _app: web.Application) -> None:
         self.shutting_down = True
+        clients = tuple(self.clients)
+        self.clients.clear()
+        if clients:
+            await asyncio.gather(
+                *(client.close(code=WSCloseCode.GOING_AWAY, message=b"Server shutdown") for client in clients),
+                return_exceptions=True,
+            )
+        if self._closing:
+            await asyncio.gather(*tuple(self._closing), return_exceptions=True)
         await self.gpsd.stop()
         if self.gpsd_task is not None:
             self.gpsd_task.cancel()
@@ -103,9 +113,10 @@ class XgpsService:
             await asyncio.sleep(1)
 
     async def on_packet(self, packet: dict[str, Any], raw: str) -> None:
-        self.last_packet_at = datetime.now(timezone.utc).isoformat()
-        self.last_packet_monotonic = asyncio.get_running_loop().time()
         packet_class = packet.get("class")
+        if packet_class not in HANDSHAKE_CLASSES:
+            self.last_packet_at = datetime.now(timezone.utc).isoformat()
+            self.last_packet_monotonic = asyncio.get_running_loop().time()
         message: dict[str, Any] | None = None
         if packet_class == "SKY":
             self.mqtt.update_sky(packet)
@@ -222,16 +233,16 @@ async def health(_request: web.Request) -> web.Response:
 async def websocket(request: web.Request) -> web.WebSocketResponse:
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
-    service.clients.add(ws)
-    await ws.send_json(service.snapshot())
     try:
+        await ws.send_json(service.snapshot())
+        service.clients.add(ws)
         async for message in ws:
             if message.type == WSMsgType.TEXT:
                 try:
                     command = json.loads(message.data)
                 except json.JSONDecodeError:
                     continue
-                if command.get("action") == "reconnect":
+                if isinstance(command, dict) and command.get("action") == "reconnect":
                     await service.gpsd.reconnect()
                     await ws.send_json(
                         {
@@ -256,7 +267,7 @@ def create_app() -> web.Application:
     app.router.add_get("/ws", websocket)
     app.router.add_static("/static", STATIC_DIR, append_version=True)
     app.on_startup.append(service.start)
-    app.on_cleanup.append(service.stop)
+    app.on_shutdown.append(service.stop)
     return app
 
 
