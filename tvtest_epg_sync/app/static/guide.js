@@ -161,9 +161,13 @@
         lastGuideKey = etag;
         lastGuide = data;
         renderGuide(data);
-        if (keepPosition) {
+        if (pendingScrollToNow) {
+          pendingScrollToNow = false;
+          scrollToNow();
+        } else if (keepPosition) {
           viewport.scrollLeft = oldLeft;
           viewport.scrollTop = oldTop;
+          syncScrollTransforms();
         }
         connection.textContent = "自動更新中 / 最終取得 " + new Date().toLocaleTimeString("ja-JP");
       })
@@ -212,6 +216,7 @@
 
     grid.hidden = false;
     message.hidden = true;
+    columnWidth = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--column-width")) || 190;
     var first = new Date(data.from);
     var last = new Date(data.to);
     var timeline = window.EpgSyncGuideLayout.variableTimeline(
@@ -309,18 +314,35 @@
     summary.textContent = services.length + "サービス / "
       + (selectedGenres.length ? genreTotal + " / " : "") + eventTotal + "番組"
       + (services.length === allServices.length ? "" : "（全" + allServices.length + "サービス）");
+    syncScrollTransforms();
   }
 
+  var eventAbort = null;
+  var eventSeq = 0;
+
   function loadEvent(service, eventId) {
+    if (eventAbort) eventAbort.abort();
+    var controller = window.AbortController ? new AbortController() : null;
+    eventAbort = controller;
+    var seq = ++eventSeq;
     detail.replaceChildren(node("p", "", "詳細を読み込んでいます…"));
-    if (dialog.showModal) dialog.showModal(); else dialog.setAttribute("open", "");
-    fetch(api("/api/guide/event/" + service.nid + "/" + service.tsid + "/" + service.sid + "/" + eventId))
+    if (!dialog.open) {
+      if (dialog.showModal) dialog.showModal(); else dialog.setAttribute("open", "");
+    }
+    var options = controller ? { signal: controller.signal } : {};
+    fetch(api("/api/guide/event/" + service.nid + "/" + service.tsid + "/" + service.sid + "/" + eventId), options)
       .then(function (response) {
         if (!response.ok) throw new Error("HTTP " + response.status);
         return response.json();
       })
-      .then(function (payload) { renderEventDetail(service, payload.event); })
-      .catch(function (error) { detail.replaceChildren(node("p", "", "詳細を取得できません: " + error.message)); });
+      .then(function (payload) {
+        if (seq !== eventSeq) return;
+        renderEventDetail(service, payload.event);
+      })
+      .catch(function (error) {
+        if (seq !== eventSeq || (error && error.name === "AbortError")) return;
+        detail.replaceChildren(node("p", "", "詳細を取得できません: " + error.message));
+      });
   }
 
   function renderEventDetail(service, event) {
@@ -474,19 +496,32 @@
     guideRefresh.now();
   }
 
+  var pendingScrollToNow = false;
+
+  function broadcastDate(now) {
+    return localDate(new Date(now.getTime() - 4 * 3600000));
+  }
+
+  function syncScrollTransforms() {
+    headers.style.transform = "translateX(" + (-viewport.scrollLeft) + "px)";
+    timeAxis.style.transform = "translateY(" + (-viewport.scrollTop) + "px)";
+  }
+
   function scrollToNow() {
     if (!lastGuide || !lastTimeline) return;
     var first = new Date(lastGuide.from);
     var last = new Date(lastGuide.to);
     var now = new Date();
     if (now < first || now >= last) {
-      dateInput.value = localDate(now);
+      dateInput.value = broadcastDate(now);
+      pendingScrollToNow = true;
       guideRefresh.now();
       return;
     }
     viewport.scrollTop = Math.max(0, window.EpgSyncGuideLayout.pixelAt(
       lastTimeline.cumulativePixels, (now - first) / 60000
     ) - viewport.clientHeight / 3);
+    syncScrollTransforms();
   }
 
   document.querySelectorAll(".tab").forEach(function (tab) {
@@ -494,7 +529,7 @@
   });
   document.getElementById("prev-day").addEventListener("click", function () { changeDay(-1); });
   document.getElementById("next-day").addEventListener("click", function () { changeDay(1); });
-  document.getElementById("today").addEventListener("click", function () { dateInput.value = localDate(new Date()); guideRefresh.now(); });
+  document.getElementById("today").addEventListener("click", function () { dateInput.value = broadcastDate(new Date()); guideRefresh.now(); });
   document.getElementById("now").addEventListener("click", scrollToNow);
   dateInput.addEventListener("change", function () { guideRefresh.now(); });
   zoom.addEventListener("change", function (event) {
@@ -509,10 +544,13 @@
       if (lastGuide) renderGuide(lastGuide);
     });
   });
-  viewport.addEventListener("scroll", function () {
-    headers.style.transform = "translateX(" + (-viewport.scrollLeft) + "px)";
-    timeAxis.style.transform = "translateY(" + (-viewport.scrollTop) + "px)";
-  });
+  viewport.addEventListener("scroll", syncScrollTransforms);
+  if (window.matchMedia) {
+    var narrowQuery = window.matchMedia("(max-width: 640px)");
+    var onBreakpoint = function () { if (lastGuide) renderGuide(lastGuide); };
+    if (narrowQuery.addEventListener) narrowQuery.addEventListener("change", onBreakpoint);
+    else if (narrowQuery.addListener) narrowQuery.addListener(onBreakpoint);
+  }
 
   buildGenreChips();
   genreAll.addEventListener("click", function () {
@@ -523,7 +561,7 @@
     if (lastGuide) renderGuide(lastGuide);
   });
   applyStoredFilters();
-  dateInput.value = localDate(new Date());
+  dateInput.value = broadcastDate(new Date());
   columnWidth = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--column-width")) || 190;
   guideRefresh.now();
   statusRefresh.now();
