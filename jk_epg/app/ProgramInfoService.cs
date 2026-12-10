@@ -123,11 +123,8 @@ public sealed class ProgramInfoService : BackgroundService
         { Timeout = TimeSpan.FromSeconds(15) };
         _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "*/*");
         _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "ja");
-        _http.DefaultRequestHeaders.TryAddWithoutValidation("Origin", "https://tver.jp");
-        _http.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://tver.jp/");
         _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36");
-        _http.DefaultRequestHeaders.TryAddWithoutValidation("X-TVer-Platform-Type", "web");
     }
 
     public ProgramInfo? GetProgram(string video)
@@ -212,10 +209,26 @@ public sealed class ProgramInfoService : BackgroundService
     {
         int channels;
         int programs;
+        DateTimeOffset lastFetchUtc;
+        DateTimeOffset lastRefreshFailureUtc;
+        DateTimeOffset lastNhkFetchUtc;
+        DateTimeOffset lastAtxFetchUtc;
+        DateTimeOffset lastOujFetchUtc;
+        DateTimeOffset lastBs4FetchUtc;
+        DateTimeOffset lastBsTbsFetchUtc;
+        DateTimeOffset lastBsFujiFetchUtc;
         lock (_lock)
         {
             channels = _epgPrograms.Count;
             programs = _epgPrograms.Values.Sum(items => items.Count);
+            lastFetchUtc = _lastFetchUtc;
+            lastRefreshFailureUtc = _lastRefreshFailureUtc;
+            lastNhkFetchUtc = _lastNhkFetchUtc;
+            lastAtxFetchUtc = _lastAtxFetchUtc;
+            lastOujFetchUtc = _lastOujFetchUtc;
+            lastBs4FetchUtc = _lastBs4SubChannelFetchUtc;
+            lastBsTbsFetchUtc = _lastBsTbsSubChannelFetchUtc;
+            lastBsFujiFetchUtc = _lastBsFujiSubChannelFetchUtc;
         }
         var interval = TimeSpan.FromSeconds(Math.Max(60,
             _config.GetValue<int>("CacheServer:ProgramInfoUpdateIntervalSeconds", 1200)));
@@ -245,9 +258,9 @@ public sealed class ProgramInfoService : BackgroundService
         return new
         {
             refreshing = _refreshLock.CurrentCount == 0,
-            lastSuccessAt = Stamp(_lastFetchUtc),
-            lastFailureAt = Stamp(_lastRefreshFailureUtc),
-            nextScheduledAt = _lastFetchUtc == DateTimeOffset.MinValue ? null : Stamp(_lastFetchUtc.Add(interval)),
+            lastSuccessAt = Stamp(lastFetchUtc),
+            lastFailureAt = Stamp(lastRefreshFailureUtc),
+            nextScheduledAt = lastFetchUtc == DateTimeOffset.MinValue ? null : Stamp(lastFetchUtc.Add(interval)),
             cachedChannels = channels,
             cachedPrograms = programs,
             cacheRecovery = _epgStorage.LastRecovery == null ? null : new
@@ -258,13 +271,13 @@ public sealed class ProgramInfoService : BackgroundService
             },
             sources = new[]
             {
-                Source(_sources["tver"], _lastFetchUtc),
-                Source(_sources["nhk"], _lastNhkFetchUtc),
-                Source(_sources["atx"], _lastAtxFetchUtc),
-                Source(_sources["ouj"], _lastOujFetchUtc),
-                Source(_sources["bs4"], _lastBs4SubChannelFetchUtc),
-                Source(_sources["bstbs"], _lastBsTbsSubChannelFetchUtc),
-                Source(_sources["bsfuji"], _lastBsFujiSubChannelFetchUtc),
+                Source(_sources["tver"], lastFetchUtc),
+                Source(_sources["nhk"], lastNhkFetchUtc),
+                Source(_sources["atx"], lastAtxFetchUtc),
+                Source(_sources["ouj"], lastOujFetchUtc),
+                Source(_sources["bs4"], lastBs4FetchUtc),
+                Source(_sources["bstbs"], lastBsTbsFetchUtc),
+                Source(_sources["bsfuji"], lastBsFujiFetchUtc),
             }
         };
     }
@@ -274,13 +287,17 @@ public sealed class ProgramInfoService : BackgroundService
         try
         {
             await RunRefreshLockedAsync(GetBroadcastDate(DateTimeOffset.UtcNow), ct);
-            _lastRefreshFailureUtc = DateTimeOffset.MinValue;
+            lock (_lock) { _lastRefreshFailureUtc = DateTimeOffset.MinValue; }
             EvaluateCurrentPrograms(DateTimeOffset.UtcNow);
             return CreateStatusPayload();
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
-            _lastRefreshFailureUtc = DateTimeOffset.UtcNow;
+            lock (_lock) { _lastRefreshFailureUtc = DateTimeOffset.UtcNow; }
             throw;
         }
     }
@@ -301,9 +318,16 @@ public sealed class ProgramInfoService : BackgroundService
                 var now = DateTimeOffset.UtcNow;
                 var broadcastDate = GetBroadcastDate(now);
                 var hasLoaded = HasLoadedBroadcastDates(broadcastDate);
-                if (!hasLoaded || now - _lastFetchUtc >= refreshInterval)
+                DateTimeOffset lastFetchUtc;
+                DateTimeOffset lastFailureUtc;
+                lock (_lock)
                 {
-                    if (now - _lastRefreshFailureUtc >= failureRetryInterval)
+                    lastFetchUtc = _lastFetchUtc;
+                    lastFailureUtc = _lastRefreshFailureUtc;
+                }
+                if (!hasLoaded || now - lastFetchUtc >= refreshInterval)
+                {
+                    if (now - lastFailureUtc >= failureRetryInterval)
                     {
                         if (hasLoaded && await DelayIfEpgUpdateAvoidWindowAsync(now, stoppingToken))
                         {
@@ -311,7 +335,7 @@ public sealed class ProgramInfoService : BackgroundService
                             broadcastDate = GetBroadcastDate(now);
                         }
                         await RunRefreshLockedAsync(broadcastDate, stoppingToken);
-                        _lastRefreshFailureUtc = DateTimeOffset.MinValue;
+                        lock (_lock) { _lastRefreshFailureUtc = DateTimeOffset.MinValue; }
                     }
                 }
 
@@ -324,7 +348,7 @@ public sealed class ProgramInfoService : BackgroundService
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                _lastRefreshFailureUtc = DateTimeOffset.UtcNow;
+                lock (_lock) { _lastRefreshFailureUtc = DateTimeOffset.UtcNow; }
                 _logger.LogWarning(ex, "[ProgramInfo] 番組情報更新に失敗しました");
                 MarkCurrentProgramsStale();
             }
@@ -346,7 +370,7 @@ public sealed class ProgramInfoService : BackgroundService
         timeoutCts.CancelAfter(timeout);
         try
         {
-            await RefreshEpgAsync(broadcastDate, timeoutCts.Token);
+            await RefreshEpgAsync(broadcastDate, timeoutCts.Token, stoppingToken);
         }
         catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
         {
@@ -361,18 +385,30 @@ public sealed class ProgramInfoService : BackgroundService
         finally { _refreshLock.Release(); }
     }
 
-    private async Task RefreshEpgAsync(DateOnly broadcastDate, CancellationToken ct)
+    private async Task RefreshEpgAsync(DateOnly broadcastDate, CancellationToken ct,
+        CancellationToken callerToken = default)
     {
         var newEpgPrograms = new Dictionary<string, List<EpgProgram>>();
         var jikkyoToTVer = CreateTVerProgramMap();
         var targets = jikkyoToTVer.Values.Select(info => (info.Type, info.Area)).Distinct().ToArray();
 
-        await _sourceMonitor.ObserveAsync("tver", async () =>
+        var tverOk = await _sourceMonitor.ObserveAsync("tver", async () =>
         {
             await FetchTVerProgramsAsync(broadcastDate, newEpgPrograms, jikkyoToTVer, targets, ct);
             await FetchTVerProgramsAsync(broadcastDate.AddDays(1), newEpgPrograms, jikkyoToTVer, targets, ct);
             return newEpgPrograms.Values.Sum(programs => programs.Count) > 0;
-        }, () => newEpgPrograms.Values.Sum(programs => programs.Count));
+        }, () => newEpgPrograms.Values.Sum(programs => programs.Count), callerToken);
+        if (!tverOk)
+        {
+            lock (_lock)
+            {
+                foreach (var jkId in jikkyoToTVer.Keys)
+                {
+                    if (_epgPrograms.TryGetValue(jkId, out var existing) && existing.Count > 0)
+                        newEpgPrograms[jkId] = new List<EpgProgram>(existing);
+                }
+            }
+        }
 
         var now = DateTimeOffset.UtcNow;
         var nhkRefreshInterval = TimeSpan.FromSeconds(Math.Max(3600,
@@ -380,17 +416,19 @@ public sealed class ProgramInfoService : BackgroundService
         var nhkFailureRetryInterval = TimeSpan.FromSeconds(Math.Max(300,
             _config.GetValue<int>("CacheServer:NhkProgramApi:FailureRetrySeconds", 1800)));
 
-        if (_loadedNhkBroadcastDate != broadcastDate || now - _lastNhkFetchUtc >= nhkRefreshInterval)
+        if (_sources["nhk"].IsEnabled(_config) &&
+            (_loadedNhkBroadcastDate != broadcastDate || now - _lastNhkFetchUtc >= nhkRefreshInterval))
         {
             if (now - _lastNhkAttemptUtc >= nhkFailureRetryInterval)
             {
                 _lastNhkAttemptUtc = now;
-                if (await ObserveSourceAsync("nhk", () => FetchNhkProgramsAsync(broadcastDate, newEpgPrograms, ct),
-                    newEpgPrograms, JikkyoToNhkService.Keys))
+                if (await _sourceMonitor.ObserveAsync("nhk", () => FetchNhkProgramsAsync(broadcastDate, newEpgPrograms, ct),
+                    () => JikkyoToNhkService.Keys.Where(newEpgPrograms.ContainsKey)
+                        .Sum(channel => newEpgPrograms[channel].Count(p => p.Source == "nhk")), callerToken))
                 {
                     CopyMissingExistingNhkPrograms(broadcastDate, newEpgPrograms);
                     _loadedNhkBroadcastDate = broadcastDate;
-                    _lastNhkFetchUtc = now;
+                    lock (_lock) { _lastNhkFetchUtc = now; }
                 }
                 else
                 {
@@ -402,7 +440,7 @@ public sealed class ProgramInfoService : BackgroundService
                 CopyExistingNhkPrograms(broadcastDate, newEpgPrograms);
             }
         }
-        else
+        else if (_sources["nhk"].IsEnabled(_config))
         {
             CopyExistingNhkPrograms(broadcastDate, newEpgPrograms);
         }
@@ -421,7 +459,7 @@ public sealed class ProgramInfoService : BackgroundService
                     newEpgPrograms, ["jk333"]))
                 {
                     _loadedAtxBroadcastDate = broadcastDate;
-                    _lastAtxFetchUtc = now;
+                    lock (_lock) { _lastAtxFetchUtc = now; }
                 }
                 else
                 {
@@ -452,7 +490,7 @@ public sealed class ProgramInfoService : BackgroundService
                     newEpgPrograms, ["jk531"]))
                 {
                     _loadedOujBroadcastDate = broadcastDate;
-                    _lastOujFetchUtc = now;
+                    lock (_lock) { _lastOujFetchUtc = now; }
                 }
                 else
                 {
@@ -483,7 +521,7 @@ public sealed class ProgramInfoService : BackgroundService
                     newEpgPrograms, [_config["CacheServer:Bs4SubChannelProgram:ChannelVideo"] ?? "jk142"]))
                 {
                     _loadedBs4SubChannelBroadcastDate = broadcastDate;
-                    _lastBs4SubChannelFetchUtc = now;
+                    lock (_lock) { _lastBs4SubChannelFetchUtc = now; }
                 }
                 else
                 {
@@ -514,7 +552,7 @@ public sealed class ProgramInfoService : BackgroundService
                     newEpgPrograms, [_config["CacheServer:BsTbsSubChannelProgram:ChannelVideo"] ?? "jk162"]))
                 {
                     _loadedBsTbsSubChannelBroadcastDate = broadcastDate;
-                    _lastBsTbsSubChannelFetchUtc = now;
+                    lock (_lock) { _lastBsTbsSubChannelFetchUtc = now; }
                 }
                 else
                 {
@@ -545,7 +583,7 @@ public sealed class ProgramInfoService : BackgroundService
                     newEpgPrograms, [_config["CacheServer:BsFujiSubChannelProgram:ChannelVideo"] ?? "jk182"]))
                 {
                     _loadedBsFujiSubChannelBroadcastDate = broadcastDate;
-                    _lastBsFujiSubChannelFetchUtc = now;
+                    lock (_lock) { _lastBsFujiSubChannelFetchUtc = now; }
                 }
                 else
                 {
@@ -670,7 +708,11 @@ public sealed class ProgramInfoService : BackgroundService
             var url = $"https://service-api.tver.jp/api/v1/callEPGv2?date={urlDate}&area={area}&type={type}";
             _logger.LogDebug("[ProgramInfo] TVer EPG を取得します: date={Date} area={Area} type={Type}",
                 broadcastDate, area, type);
-            using var response = await _http.GetAsync(url, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("Origin", "https://tver.jp");
+            request.Headers.TryAddWithoutValidation("Referer", "https://tver.jp/");
+            request.Headers.TryAddWithoutValidation("X-TVer-Platform-Type", "web");
+            using var response = await _http.SendAsync(request, ct);
             response.EnsureSuccessStatusCode();
 
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
@@ -683,8 +725,7 @@ public sealed class ProgramInfoService : BackgroundService
             foreach (var content in contents.EnumerateArray())
             {
                 if (!content.TryGetProperty("broadcaster", out var broadcaster) ||
-                    !broadcaster.TryGetProperty("id", out var broadcasterIdElement) ||
-                    !int.TryParse(broadcasterIdElement.GetString(), out var broadcasterId))
+                    !int.TryParse(GetStringProperty(broadcaster, "id"), out var broadcasterId))
                     continue;
 
                 var jkIds = jikkyoToTVer
@@ -1131,7 +1172,20 @@ public sealed class ProgramInfoService : BackgroundService
                     continue;
                 }
 
-                epgPrograms[jkId] = parsedPrograms;
+                if (epgPrograms.TryGetValue(jkId, out var existing) && existing.Count > 0)
+                {
+                    var rangeStart = parsedPrograms.Min(p => p.StartAt);
+                    var rangeEnd = parsedPrograms.Max(p => p.EndAt);
+                    var merged = existing
+                        .Where(p => p.EndAt <= rangeStart || p.StartAt >= rangeEnd)
+                        .ToList();
+                    merged.AddRange(parsedPrograms);
+                    epgPrograms[jkId] = merged.OrderBy(p => p.StartAt).ThenBy(p => p.EndAt).ToList();
+                }
+                else
+                {
+                    epgPrograms[jkId] = parsedPrograms;
+                }
                 successCount++;
                 _logger.LogInformation("[ProgramInfo] NHK EPG を更新しました: date={Date} area={Area} service={Service} channel={Channel} count={Count} genres={GenreCount}",
                     broadcastDate, _nhkArea, service, jkId, parsedPrograms.Count,
@@ -1379,26 +1433,25 @@ public sealed class ProgramInfoService : BackgroundService
             }
         }
 
+        var allOrdered = startsByDate
+            .SelectMany(kv => kv.Value.Select(p => (Date: kv.Key, p.Title, p.StartAt)))
+            .GroupBy(p => (p.Title, p.StartAt))
+            .Select(g => g.First())
+            .OrderBy(p => p.StartAt)
+            .ToArray();
         var result = new List<EpgProgram>();
-        foreach (var (date, starts) in startsByDate)
+        for (var i = 0; i < allOrdered.Length; i++)
         {
-            var ordered = starts
-                .GroupBy(program => (program.Title, program.StartAt))
-                .Select(group => group.First())
-                .OrderBy(program => program.StartAt)
-                .ToArray();
-            for (var i = 0; i < ordered.Length; i++)
-            {
-                var startAt = ordered[i].StartAt;
-                var endAt = i + 1 < ordered.Length
-                    ? ordered[i + 1].StartAt
-                    : CreateAtxStartTime(date, 30, 0);
-                if (endAt > startAt)
-                    result.Add(new EpgProgram(ordered[i].Title, startAt, endAt, "atx", null, null));
-            }
+            var startAt = allOrdered[i].StartAt;
+            var dayEnd = CreateAtxStartTime(allOrdered[i].Date, 30, 0);
+            var endAt = i + 1 < allOrdered.Length && allOrdered[i + 1].StartAt < dayEnd
+                ? allOrdered[i + 1].StartAt
+                : dayEnd;
+            if (endAt > startAt)
+                result.Add(new EpgProgram(allOrdered[i].Title, startAt, endAt, "atx", null, null));
         }
 
-        return result.OrderBy(program => program.StartAt).ToList();
+        return result;
     }
 
     private List<EpgProgram> ParseBs4SubChannelPrograms(string html, string channelVideo)
@@ -1426,10 +1479,10 @@ public sealed class ProgramInfoService : BackgroundService
         {
             var rows = new List<RakurakuProgramRow>();
             foreach (Match itemMatch in Regex.Matches(dayBlocks[dayIndex],
-                         @"<li\b[^>]*data-program=""[^""]*""[^>]*>(?<body>.*?)</li>",
+                         @"<li\b(?<attrs>[^>]*data-program=""[^""]*""[^>]*)>(?<body>.*?)</li>",
                          RegexOptions.Singleline | RegexOptions.IgnoreCase))
             {
-                var attrs = itemMatch.Value;
+                var attrs = itemMatch.Groups["attrs"].Value;
                 var body = itemMatch.Groups["body"].Value;
                 var height = 0;
                 var heightMatch = Regex.Match(attrs, @"height:\s*(?<height>\d+)px",
@@ -1564,33 +1617,42 @@ public sealed class ProgramInfoService : BackgroundService
 
                 foreach (var program in programArray.EnumerateArray())
                 {
-                    var title = NormalizeTitle(GetStringProperty(program, "title"));
-                    if (string.IsNullOrWhiteSpace(title))
-                        continue;
+                    try
+                    {
+                        var title = NormalizeTitle(GetStringProperty(program, "title"));
+                        if (string.IsNullOrWhiteSpace(title))
+                            continue;
 
-                    var startHourText = GetStringProperty(program, "start_hour");
-                    var startMinText = GetStringProperty(program, "start_min");
-                    var endTimeText = GetStringProperty(program, "end_time");
-                    if (!int.TryParse(startHourText, out var startHour) ||
-                        !int.TryParse(startMinText, out var startMinute) ||
-                        !TryParseCompactTime(endTimeText, out var endHour, out var endMinute))
-                        continue;
+                        var startHourText = GetStringProperty(program, "start_hour");
+                        var startMinText = GetStringProperty(program, "start_min");
+                        var endTimeText = GetStringProperty(program, "end_time");
+                        if (!int.TryParse(startHourText, out var startHour) ||
+                            !int.TryParse(startMinText, out var startMinute) ||
+                            !TryParseCompactTime(endTimeText, out var endHour, out var endMinute))
+                            continue;
 
-                    var startAt = CreateBsFujiStartTime(date, startHour, startMinute);
-                    var endAt = CreateBsFujiStartTime(date, endHour, endMinute);
-                    if (endAt <= startAt)
-                        continue;
+                        var startAt = CreateBsFujiStartTime(date, startHour, startMinute);
+                        var endAt = CreateBsFujiStartTime(date, endHour, endMinute);
+                        if (endAt <= startAt)
+                            endAt = endAt.AddDays(1);
+                        if (endAt <= startAt)
+                            continue;
 
-                    var genreCode = GenreCodeFromBsFujiCategory(
-                        GetStringProperty(program, "genre_name"),
-                        GetStringProperty(program, "genre"));
-                    programs.Add(new EpgProgram(
-                        title,
-                        startAt,
-                        endAt,
-                        "bsfuji-subchannel",
-                        genreCode,
-                        GenreName(genreCode)));
+                        var genreCode = GenreCodeFromBsFujiCategory(
+                            GetStringProperty(program, "genre_name"),
+                            GetStringProperty(program, "genre"));
+                        programs.Add(new EpgProgram(
+                            title,
+                            startAt,
+                            endAt,
+                            "bsfuji-subchannel",
+                            genreCode,
+                            GenreName(genreCode)));
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "[ProgramInfo] BSフジ番組要素の解析をスキップしました");
+                    }
                 }
             }
         }
@@ -1669,23 +1731,25 @@ public sealed class ProgramInfoService : BackgroundService
             }
         }
 
+        var allOrdered = byDay
+            .SelectMany((list, day) => list.Select(p => (Date: weekStart.Value.AddDays(day), p.Title, p.StartAt)))
+            .GroupBy(p => (p.Title, p.StartAt))
+            .Select(g => g.First())
+            .OrderBy(p => p.StartAt)
+            .ToArray();
         var programs = new List<EpgProgram>();
-        for (var day = 0; day < byDay.Length; day++)
+        for (var i = 0; i < allOrdered.Length; i++)
         {
-            var dayPrograms = byDay[day];
-            var ordered = dayPrograms.OrderBy(program => program.StartAt).ToArray();
-            for (var i = 0; i < ordered.Length; i++)
-            {
-                var startAt = ordered[i].StartAt;
-                var endAt = i + 1 < ordered.Length
-                    ? ordered[i + 1].StartAt
-                    : CreateAtxStartTime(weekStart.Value.AddDays(day), 30, 0);
-                if (endAt > startAt)
-                    programs.Add(new EpgProgram(ordered[i].Title, startAt, endAt, "atx", null, null));
-            }
+            var startAt = allOrdered[i].StartAt;
+            var dayEnd = CreateAtxStartTime(allOrdered[i].Date, 30, 0);
+            var endAt = i + 1 < allOrdered.Length && allOrdered[i + 1].StartAt < dayEnd
+                ? allOrdered[i + 1].StartAt
+                : dayEnd;
+            if (endAt > startAt)
+                programs.Add(new EpgProgram(allOrdered[i].Title, startAt, endAt, "atx", null, null));
         }
 
-        return programs.OrderBy(program => program.StartAt).ToList();
+        return programs;
     }
 
     private static string? ExtractAtxTimeTableBody(string html)
@@ -1790,10 +1854,16 @@ public sealed class ProgramInfoService : BackgroundService
 
     private static string GetStringProperty(JsonElement element, params string[] names)
     {
+        if (element.ValueKind != JsonValueKind.Object)
+            return "";
         foreach (var name in names)
         {
-            if (element.TryGetProperty(name, out var value))
+            if (!element.TryGetProperty(name, out var value))
+                continue;
+            if (value.ValueKind == JsonValueKind.String)
                 return value.GetString() ?? "";
+            if (value.ValueKind == JsonValueKind.Number)
+                return value.GetRawText();
         }
         return "";
     }
@@ -1801,11 +1871,15 @@ public sealed class ProgramInfoService : BackgroundService
     private static bool TryParseDateTimeOffsetProperty(JsonElement element, out DateTimeOffset value,
         params string[] names)
     {
-        foreach (var name in names)
+        if (element.ValueKind == JsonValueKind.Object)
         {
-            if (element.TryGetProperty(name, out var property) &&
-                DateTimeOffset.TryParse(property.GetString(), out value))
-                return true;
+            foreach (var name in names)
+            {
+                if (element.TryGetProperty(name, out var property) &&
+                    property.ValueKind == JsonValueKind.String &&
+                    DateTimeOffset.TryParse(property.GetString(), out value))
+                    return true;
+            }
         }
 
         value = default;
@@ -1949,7 +2023,7 @@ public sealed class ProgramInfoService : BackgroundService
         IReadOnlyDictionary<string, List<EpgProgram>> epgPrograms,
         string video)
     {
-        if (epgPrograms.TryGetValue(video, out var programs))
+        if (epgPrograms.TryGetValue(video, out var programs) && programs.Count > 0)
             return programs;
 
         if (video == "jk102" && epgPrograms.TryGetValue("jk101", out var nhkBsPrograms))

@@ -39,7 +39,7 @@ schema:
   update_interval: "int(3600,86400)"
   retention_days: "int(1,365)"
   nhk_area: str
-  nhk_api_key: password
+  nhk_api_key: password?
   enable_atx: bool
   enable_ouj: bool
   enable_subchannels: bool

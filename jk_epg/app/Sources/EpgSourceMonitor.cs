@@ -17,7 +17,8 @@ public sealed class EpgSourceMonitor
     private readonly object _lock = new();
     private readonly Dictionary<string, EpgSourceSnapshot> _snapshots = new(StringComparer.Ordinal);
 
-    public async Task<bool> ObserveAsync(string key, Func<Task<bool>> operation, Func<int> itemCount)
+    public async Task<bool> ObserveAsync(string key, Func<Task<bool>> operation, Func<int> itemCount,
+        CancellationToken callerToken = default)
     {
         var attemptedAt = DateTimeOffset.UtcNow;
         var timer = Stopwatch.StartNew();
@@ -28,7 +29,12 @@ public sealed class EpgSourceMonitor
                 success ? null : "empty_or_invalid_response");
             return success;
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException)
+        {
+            Complete(key, attemptedAt, timer.ElapsedMilliseconds, false, itemCount(), nameof(TimeoutException));
+            throw;
+        }
         catch (Exception error)
         {
             Complete(key, attemptedAt, timer.ElapsedMilliseconds, false, itemCount(), error.GetType().Name);
