@@ -1,5 +1,5 @@
 name: JK EPG
-version: "1.0.0"
+version: "1.0.1"
 slug: jk_epg
 description: 日本のテレビ番組表を取得してHome Assistantで表示します
 url: https://github.com/nanamitm/home-assistant-addons/tree/main/jk_epg
@@ -39,7 +39,7 @@ schema:
   update_interval: "int(3600,86400)"
   retention_days: "int(1,365)"
   nhk_area: str
-  nhk_api_key: password
+  nhk_api_key: password?
   enable_atx: bool
   enable_ouj: bool
   enable_subchannels: bool

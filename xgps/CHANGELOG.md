@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.1
+
+- Close open web interface connections when the add-on shuts down, and run the
+  shutdown during aiohttp's shutdown phase.
+- Time out gpsd connection attempts after 15 seconds.
+- gpsd handshake messages (`VERSION`, `WATCH`, `DEVICES`, `DEVICE`) no longer
+  count as fresh data for the staleness warning.
+- Ignore WebSocket messages that are not JSON objects, and register a client
+  only after its initial snapshot has been sent.
+- Per-constellation MQTT satellite counts start at 0 instead of being missing.
+- Web interface: unused satellites are outlined in their SNR colour; the
+  WebSocket URL follows the Ingress base path; a reconnect replaces the DOP
+  values and raw log instead of appending to them; corrupt saved settings no
+  longer stop the page from loading; the compass labels rotate with the sky
+  view; DMS coordinates no longer show 60 seconds.
+
 ## 1.1.0
 
 - Fixed the optional device tracker reporting `not_home` inside every zone.

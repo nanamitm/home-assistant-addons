@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- `extra_args` is now split on whitespace without shell pathname expansion, so
+  arguments containing `*` or `?` are passed through unchanged.
+- Grouped `bind_address` with the options that apply to server mode only.
+
 ## 0.1.0
 
 - Initial release, tracking SDRconnect build `93b44446f` (2026-08-17).

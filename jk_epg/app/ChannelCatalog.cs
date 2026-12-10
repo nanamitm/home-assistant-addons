@@ -27,13 +27,16 @@ public sealed class ChannelCatalog
                 if (!channels.TryGetValue(overrideSection.Key, out var current))
                     continue;
 
-                channels[overrideSection.Key] = current with
+                var updated = current with
                 {
                     Id = overrideSection.GetValue<int?>("Id") ?? current.Id,
                     Name = overrideSection.GetValue<string>("Name") ?? current.Name,
                     Video = overrideSection.GetValue<string>("Video") ?? current.Video,
                     Bs = overrideSection.GetValue<bool?>("Bs") ?? current.Bs,
                 };
+                if (!string.Equals(updated.Video, overrideSection.Key, StringComparison.Ordinal))
+                    channels.Remove(overrideSection.Key);
+                channels[updated.Video] = updated;
             }
 
             return channels.Values

@@ -71,8 +71,15 @@ class ServerFixture(unittest.TestCase):
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
+        self.ingress_httpd = server.make_server(0, self.context, require_token=False)
+        self.ingress_port = self.ingress_httpd.server_address[1]
+        self.ingress_thread = threading.Thread(target=self.ingress_httpd.serve_forever, daemon=True)
+        self.ingress_thread.start()
 
     def tearDown(self):
+        self.ingress_httpd.shutdown()
+        self.ingress_httpd.server_close()
+        self.ingress_thread.join(timeout=5)
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=5)
@@ -80,11 +87,11 @@ class ServerFixture(unittest.TestCase):
 
     # -- 補助 --------------------------------------------------------------
 
-    def url(self, path):
-        return f"http://127.0.0.1:{self.port}{path}"
+    def url(self, path, port=None):
+        return f"http://127.0.0.1:{port or self.port}{path}"
 
-    def request(self, method, path, data=None, headers=None, token="secret"):
-        req = urllib.request.Request(self.url(path), data=data, method=method)
+    def request(self, method, path, data=None, headers=None, token="secret", port=None):
+        req = urllib.request.Request(self.url(path, port=port), data=data, method=method)
         if token:
             req.add_header("X-EPG-Token", token)
         for k, v in (headers or {}).items():
@@ -476,7 +483,7 @@ class ServerTestCase(ServerFixture):
 
     def test_index_page(self):
         self.put(make_blob())
-        status, headers, body = self.request("GET", "/", token=None)
+        status, headers, body = self.request("GET", "/", token=None, port=self.ingress_port)
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers["Content-Type"])
 
@@ -489,25 +496,25 @@ class ServerTestCase(ServerFixture):
         self.assertIn('/static/guide.js', html)
 
     def test_static_guide_assets(self):
-        status, headers, body = self.request("GET", "/static/guide.css", token=None)
+        status, headers, body = self.request("GET", "/static/guide.css", token=None, port=self.ingress_port)
         self.assertEqual(status, 200)
         self.assertIn("text/css", headers["Content-Type"])
         self.assertIn(b"event-card", body)
 
-        status, headers, body = self.request("GET", "/static/guide.js", token=None)
+        status, headers, body = self.request("GET", "/static/guide.js", token=None, port=self.ingress_port)
         self.assertEqual(status, 200)
         self.assertIn("text/javascript", headers["Content-Type"])
         self.assertIn(b"EventSource", body)
         self.assertIn(b"/api/events?ui=1", body)
 
-        status, headers, body = self.request("GET", "/static/guide-layout.js", token=None)
+        status, headers, body = self.request("GET", "/static/guide-layout.js", token=None, port=self.ingress_port)
         self.assertEqual(status, 200)
         self.assertIn("text/javascript", headers["Content-Type"])
         self.assertIn(b"variableTimeline", body)
 
     def test_fallback_status_page(self):
         self.put(make_blob())
-        status, headers, body = self.request("GET", "/status", token=None)
+        status, headers, body = self.request("GET", "/status", token=None, port=self.ingress_port)
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers["Content-Type"])
         html = body.decode("utf-8")
@@ -927,16 +934,45 @@ class ServerTestCase(ServerFixture):
 
         stop.set()
 
+    def test_ui_routes_are_disabled_on_token_api_port(self):
+        self.put(make_blob())
+        for path in ("/", "/index.html", "/status", "/static/guide.js"):
+            status, _, _ = self.request("GET", path, token=None)
+            self.assertEqual(status, 401, path)
+            status, _, _ = self.request("GET", path, token="secret")
+            self.assertEqual(status, 404, path)
+
+    def test_head_events_does_not_subscribe_or_block(self):
+        status, headers, body = self.request("HEAD", "/api/events")
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", headers["Content-Type"])
+        self.assertEqual(body, b"")
+        self.assertEqual(self.context.bus.subscriber_count(), 0)
+
+    def test_status_page_escapes_script_prefix_and_has_name_column(self):
+        status, _, body = self.request(
+            "GET",
+            "/status",
+            token=None,
+            port=self.ingress_port,
+            headers={"X-Ingress-Path": "/api/hassio_ingress/</script>"},
+        )
+        self.assertEqual(status, 200)
+        html = body.decode("utf-8")
+        self.assertNotIn('"</script>"', html)
+        self.assertIn("<th>NID/TSID/SID</th><th>局名</th>", html)
+
     def test_ingress_path_prefix(self):
         status, _, body = self.request(
-            "GET", "/api/health", headers={"X-Ingress-Path": "/api/hassio_ingress/abc"}
+            "GET", "/api/health", token=None, port=self.ingress_port,
+            headers={"X-Ingress-Path": "/api/hassio_ingress/abc/"}
         )
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["status"], "ok")
 
         prefix = "/api/hassio_ingress/abc"
         status, _, body = self.request(
-            "GET", prefix + "/", headers={"X-Ingress-Path": prefix}, token=None
+            "GET", prefix + "/", headers={"X-Ingress-Path": prefix + "/"}, token=None, port=self.ingress_port
         )
         self.assertEqual(status, 200)
         html = body.decode("utf-8")

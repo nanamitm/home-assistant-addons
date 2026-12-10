@@ -129,7 +129,7 @@ corrected when it is loaded.
 
 | Option | Default | Description |
 |---|---:|---|
-| `token` | empty | Required in the `X-EPG-Token` header. Empty accepts any host that can reach the port. |
+| `token` | empty | Required in the `X-EPG-Token` header. Empty accepts any host that can reach the port. When set, the guide and status page are served over Ingress only. |
 | `log_level` | `info` | Set to `debug` to log every connection and transfer. |
 | `retention_days` | `14` | Services untouched for this long are deleted. `0` keeps everything. |
 
@@ -154,6 +154,11 @@ instances whose clocks disagree still order updates correctly.
 
 Port `8077` is what TVTest connects to. The status page is served over Ingress
 and needs no port of its own.
+
+When a token is set, port `8077` serves only the API: the program guide and
+the status page answer `404` there and open only from the add-on's Ingress
+panel in Home Assistant. Without a token, both are still served on port
+`8077` as before.
 
 ## Storage
 

@@ -16,6 +16,12 @@ def fail(message: str) -> None:
     raise SystemExit(message)
 
 
+def is_valid_device_path(device: str) -> bool:
+    if not isinstance(device, str) or not DEVICE_RE.fullmatch(device):
+        return False
+    return ".." not in pathlib.PurePosixPath(device).parts
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         fail("usage: render-chrony-config OPTIONS OUTPUT")
@@ -24,7 +30,7 @@ def main() -> None:
     network = str(ipaddress.ip_network(options["allow_network"], strict=False))
     nmea_offset = float(options["nmea_offset"])
     pps_offset = float(options["pps_offset"])
-    pps_device = options["pps_device"]
+    pps_device = options.get("pps_device", "")
     use_pps = bool(options["use_pps"])
     pps_via_gpsd = bool(options["pps_via_gpsd"])
 
@@ -32,7 +38,7 @@ def main() -> None:
         fail("nmea_offset must be between -10 and 10 seconds")
     if not -1.0 <= pps_offset <= 1.0:
         fail("pps_offset must be between -1 and 1 second")
-    if not DEVICE_RE.fullmatch(pps_device):
+    if use_pps and not is_valid_device_path(pps_device):
         fail("invalid PPS device path")
 
     servers = options.get("external_ntp", [])
@@ -43,8 +49,8 @@ def main() -> None:
             fail(f"invalid external NTP server: {server!r}")
 
     lines = [
-        "driftfile /data/chrony.drift",
-        "dumpdir /data",
+        "driftfile /data/chrony/chrony.drift",
+        "dumpdir /data/chrony",
         "makestep 1.0 3",
         "rtcsync",
         "maxupdateskew 100.0",
@@ -53,9 +59,10 @@ def main() -> None:
         "",
     ]
     lines.extend(f"server {server} iburst" for server in servers)
+    shm0_suffix = " noselect" if use_pps else ""
     lines.extend([
         "",
-        f"refclock SHM 0 refid GPS poll 2 offset {nmea_offset:.6f} noselect",
+        f"refclock SHM 0 refid GPS poll 2 offset {nmea_offset:.6f}{shm0_suffix}",
     ])
     if use_pps:
         if pps_via_gpsd:
@@ -67,7 +74,7 @@ def main() -> None:
                 f"refclock PPS {pps_device} refid PPS lock GPS offset {pps_offset:.6f} prefer"
             )
     if options.get("log_measurements", False):
-        lines.extend(["", "logdir /data/log", "log tracking measurements statistics"])
+        lines.extend(["", "logdir /data/chrony/log", "log tracking measurements statistics"])
 
     pathlib.Path(sys.argv[2]).write_text("\n".join(lines) + "\n", encoding="utf-8")
 

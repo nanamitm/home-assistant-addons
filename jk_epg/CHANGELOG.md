@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.0.1
+
+- Reloading an EPG range now removes programmes that are no longer listed,
+  and old imported programmes are purged with the rest.
+- SQLite connection pools are cleared before a corrupt cache is quarantined;
+  a failed connection is disposed of; quarantined files get unique names and
+  include the `-journal` file.
+- Keep the previous TVer programmes when TVer returns nothing, skip the NHK
+  programme API when no API key is set (`nhk_api_key` is now optional), and
+  merge NHK programmes into the existing schedule instead of replacing it.
+- Fixed AT-X programmes ending at the day boundary instead of at the next
+  programme, BS Fuji programmes that cross midnight, and parsing of numeric
+  JSON fields. TVer-specific request headers are sent to TVer only.
+- Channel overrides that change `Video` now replace the original entry.
+- Web interface: the guide is hidden while loading, genre filters survive
+  days without those genres, overlapping loads are cancelled, and the
+  "today"/"now" buttons use the server's current broadcast day.
+- Home Assistant integration: calendar days are computed in the broadcast time
+  zone and fetched in parallel; programme titles longer than 255 characters
+  are truncated in the sensor state (the full title is in `full_title`);
+  sensors become unavailable instead of failing when a channel disappears;
+  the add-on URL can be changed with *Reconfigure*.
+
 ## 1.0.0
 
 - Promote JK EPG to a stable add-on release.

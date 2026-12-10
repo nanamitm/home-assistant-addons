@@ -1,4 +1,4 @@
-#!/usr/bin/with-contenv bash
+#!/usr/bin/with-contenv bashio
 set -euo pipefail
 
 GPS_DEVICE="$(bashio::config gps_device)"
@@ -15,6 +15,15 @@ if bashio::var.true "${USE_PPS}" && [[ ! -c "${PPS_DEVICE}" ]]; then
     bashio::exit.nok "PPS is enabled but its device was not found: ${PPS_DEVICE}"
 fi
 
+mkdir -p /data/chrony /data/chrony/log
+# 0.1.3 and earlier kept the drift file directly under /data. Move it once so
+# chrony keeps its learned frequency correction instead of starting over.
+if [[ -f /data/chrony.drift && ! -e /data/chrony/chrony.drift ]]; then
+    mv /data/chrony.drift /data/chrony/chrony.drift
+fi
+chown -R chrony:chrony /data/chrony
+rm -f /run/chrony/chronyd.pid
+
 /usr/local/bin/render-chrony-config /data/options.json /etc/chrony/chrony.conf
 
 gpsd_args=(-N -n -F /run/gpsd.sock)
@@ -26,14 +35,30 @@ if bashio::var.true "${USE_PPS}" && bashio::var.true "${PPS_VIA_GPSD}"; then
     gpsd_args+=("${PPS_DEVICE}")
 fi
 
+gpsd_pid=""
+chrony_pid=""
+
+cleanup() {
+    if [[ -n "${chrony_pid}" ]]; then
+        kill "${chrony_pid}" 2>/dev/null || true
+    fi
+    if [[ -n "${gpsd_pid}" ]]; then
+        kill "${gpsd_pid}" 2>/dev/null || true
+    fi
+}
+
+on_signal() {
+    cleanup
+    wait || true
+    exit 0
+}
+
+trap on_signal INT TERM
+trap cleanup EXIT
+
 bashio::log.info "Starting gpsd with ${GPS_DEVICE}"
 gpsd "${gpsd_args[@]}" &
 gpsd_pid=$!
-
-cleanup() {
-    kill "${gpsd_pid}" 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
 
 for attempt in $(seq 1 20); do
     [[ -S /run/gpsd.sock ]] && break
@@ -55,6 +80,6 @@ set +e
 wait -n "${gpsd_pid}" "${chrony_pid}"
 status=$?
 set -e
-kill "${gpsd_pid}" "${chrony_pid}" 2>/dev/null || true
+cleanup
 wait || true
 exit "${status}"

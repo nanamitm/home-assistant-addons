@@ -13,6 +13,7 @@ PacketHandler = Callable[[dict[str, Any], str], Awaitable[None]]
 # gpsd keeps sending reports while a device is watched, so a long silence means
 # the socket is dead even when the peer never sent a FIN or RST.
 READ_TIMEOUT = 30.0
+CONNECT_TIMEOUT = 15.0
 
 
 class GpsdClient:
@@ -23,6 +24,7 @@ class GpsdClient:
         reconnect_interval: float,
         packet_handler: PacketHandler,
         read_timeout: float = READ_TIMEOUT,
+        connect_timeout: float = CONNECT_TIMEOUT,
         keep_raw: bool = True,
     ) -> None:
         self.host = host
@@ -30,6 +32,7 @@ class GpsdClient:
         self.reconnect_interval = reconnect_interval
         self.packet_handler = packet_handler
         self.read_timeout = read_timeout
+        self.connect_timeout = connect_timeout
         self.keep_raw = keep_raw
         self.connected = False
         self.status = "Starting"
@@ -42,11 +45,15 @@ class GpsdClient:
 
     async def run(self) -> None:
         while not self._stopping.is_set():
+            self._reconnect.clear()
             try:
                 self.connection_generation += 1
                 self.status = f"Connecting to {self.host}:{self.port}"
                 self.status_code = "connecting"
-                reader, self._writer = await asyncio.open_connection(self.host, self.port)
+                reader, self._writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port),
+                    timeout=self.connect_timeout,
+                )
                 self.connected = True
                 self.status = f"Connected to {self.host}:{self.port}"
                 self.status_code = "connected"

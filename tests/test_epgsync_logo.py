@@ -67,14 +67,14 @@ class AribPngTestCase(unittest.TestCase):
 
         offset = 8 + 12 + 13
         (length,) = struct.unpack_from(">I", converted, offset)
-        self.assertEqual(length, 128 * 3)
+        self.assertEqual(length, 256 * 3)
         palette = converted[offset + 8:offset + 8 + length]
         self.assertEqual(palette[:3], bytes((0, 0, 0)))
         self.assertEqual(palette[21:24], bytes((255, 255, 255)))
 
         offset += 12 + length
         (length,) = struct.unpack_from(">I", converted, offset)
-        self.assertEqual(length, 128)
+        self.assertEqual(length, 256)
         self.assertEqual(converted[offset + 8 + 8], 0)  # インデックス 8 は透明
 
     def test_keeps_the_original_pixels(self):

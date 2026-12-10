@@ -43,6 +43,7 @@ button { cursor:pointer } #status { color:var(--muted); margin-left:auto }
 #viewport { overflow:auto; position:relative }
 #loading { padding:32px; text-align:center; color:var(--muted) }
 #guide { display:grid; grid-template-columns:var(--hour) repeat(var(--count),var(--channel)); position:relative; min-width:max-content }
+#guide[hidden] { display:none }
 .corner,.channel { position:sticky; top:0; z-index:5; height:48px; background:#182131; border-right:1px solid var(--line); border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:center; font-weight:600 }
 .corner { left:0; z-index:7 }
 .times { position:sticky; left:0; z-index:4; height:var(--body-height); background:#151d2a; border-right:1px solid var(--line) }

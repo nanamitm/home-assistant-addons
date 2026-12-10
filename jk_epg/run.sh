@@ -2,7 +2,7 @@
 set -eu
 
 options=/data/options.json
-read_option() { jq -r ".${1}" "$options"; }
+read_option() { jq -r --arg k "$1" '.[$k] | if . == null then "" else tostring end' "$options"; }
 
 export ASPNETCORE_URLS=http://0.0.0.0:8099
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false

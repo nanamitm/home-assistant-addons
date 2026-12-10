@@ -67,10 +67,11 @@ else
 fi
 
 if bashio::config.has_value 'extra_args'; then
-    # Deliberately unquoted: this is a command line the user typed, and it is
-    # meant to split into separate arguments.
-    # shellcheck disable=SC2206
-    ARGS+=($(bashio::config 'extra_args'))
+    # Split on whitespace without pathname expansion (globbing).
+    set -f
+    read -r -a extra <<< "$(bashio::config 'extra_args')"
+    set +f
+    ARGS+=("${extra[@]}")
 fi
 
 cd "${SDRCONNECT_DIR}"

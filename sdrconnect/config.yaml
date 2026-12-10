@@ -1,5 +1,5 @@
 name: SDRconnect Server
-version: "0.1.0"
+version: "0.1.1"
 slug: sdrconnect
 description: SDRplay SDRconnect server for RSP receivers plugged into the host
 url: https://github.com/nanamitm/home-assistant-addons/tree/main/sdrconnect
@@ -38,10 +38,10 @@ schema:
   mode: list(server|headless)
   port: port
   websocket_port: port
-  bind_address: str?
   log_level: list(debug|info|warning|error)
   # Everything below is passed to server mode only; headless mode is configured
   # from the browser client it serves.
+  bind_address: str?
   device_serial: str?
   samplerate: float?
   centerfrequency: float?
