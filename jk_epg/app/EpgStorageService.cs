@@ -26,6 +26,20 @@ public sealed class EpgStorageService : BackgroundService
         {
             using var conn = OpenConnection();
             using var tx = conn.BeginTransaction();
+
+            var rangeStart = programs.Min(p => p.StartAt).ToUnixTimeSeconds();
+            var rangeEnd = programs.Max(p => p.EndAt).ToUnixTimeSeconds();
+            using (var delete = conn.CreateCommand())
+            {
+                delete.CommandText =
+                    "DELETE FROM epg_programs " +
+                    "WHERE channel = $ch AND end_at > $from AND start_at < $to";
+                delete.Parameters.AddWithValue("$ch", channel);
+                delete.Parameters.AddWithValue("$from", rangeStart);
+                delete.Parameters.AddWithValue("$to", rangeEnd);
+                delete.ExecuteNonQuery();
+            }
+
             using var cmd = conn.CreateCommand();
             cmd.CommandText =
                 "INSERT OR REPLACE INTO epg_programs (channel, title, start_at, end_at, source, genre_code, genre_name) " +
@@ -233,10 +247,17 @@ public sealed class EpgStorageService : BackgroundService
 
     private string? QuarantineCorruptDatabase()
     {
+        SqliteConnection.ClearAllPools();
         if (!File.Exists(_dbPath)) return null;
-        var backupPath = $"{_dbPath}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddTHHmmssZ}";
+        var baseBackupPath = $"{_dbPath}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfffZ}";
+        var backupPath = baseBackupPath;
+        var suffixIndex = 1;
+        while (File.Exists(backupPath))
+        {
+            backupPath = $"{baseBackupPath}-{suffixIndex++}";
+        }
         File.Move(_dbPath, backupPath);
-        foreach (var suffix in new[] { "-wal", "-shm" })
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
         {
             var sidecar = _dbPath + suffix;
             if (File.Exists(sidecar))
@@ -252,8 +273,14 @@ public sealed class EpgStorageService : BackgroundService
         cmd.CommandText = "DELETE FROM epg_programs WHERE end_at < $cutoff";
         cmd.Parameters.AddWithValue("$cutoff", cutoff);
         var deleted = cmd.ExecuteNonQuery();
-        if (deleted > 0)
-            _logger.LogInformation("[EpgStorage] 古いEPGを削除しました count={Count}", deleted);
+
+        using var importCmd = conn.CreateCommand();
+        importCmd.CommandText = "DELETE FROM epg_import_programs WHERE end_at < $cutoff";
+        importCmd.Parameters.AddWithValue("$cutoff", cutoff);
+        var deletedImported = importCmd.ExecuteNonQuery();
+
+        if (deleted > 0 || deletedImported > 0)
+            _logger.LogInformation("[EpgStorage] 古いEPGを削除しました count={Count} imported={Imported}", deleted, deletedImported);
     }
 
     private SqliteConnection OpenConnection(bool readOnly = false)
@@ -264,16 +291,24 @@ public sealed class EpgStorageService : BackgroundService
             Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
         }.ToString();
         var conn = new SqliteConnection(cs);
-        conn.Open();
-        if (!readOnly)
+        try
         {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "PRAGMA journal_mode=WAL";
-            cmd.ExecuteNonQuery();
-            cmd.CommandText = "PRAGMA synchronous=NORMAL";
-            cmd.ExecuteNonQuery();
+            conn.Open();
+            if (!readOnly)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA journal_mode=WAL";
+                cmd.ExecuteNonQuery();
+                cmd.CommandText = "PRAGMA synchronous=NORMAL";
+                cmd.ExecuteNonQuery();
+            }
+            return conn;
         }
-        return conn;
+        catch
+        {
+            conn.Dispose();
+            throw;
+        }
     }
 
     private static void InitSchema(SqliteConnection conn)
