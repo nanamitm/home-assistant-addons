@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -1369,9 +1370,13 @@ def parse_guide_range(query: str) -> tuple[datetime, datetime]:
     return first, first + timedelta(hours=hours)
 
 
+def _query_flag(query: str, name: str, expected: str) -> bool:
+    return expected in parse_qs(query).get(name, [])
+
+
 def wants_text(query: str) -> bool:
     """JSON パーサを持たないクライアント向けの行指向形式が要求されているか"""
-    return "format=text" in query
+    return _query_flag(query, "format", "text")
 
 
 def format_event_text(event: dict[str, Any]) -> str:
@@ -1453,7 +1458,7 @@ class Handler(BaseHTTPRequestHandler):
             if auth.startswith("Bearer "):
                 supplied = auth[7:]
 
-        if supplied == self.context.token:
+        if hmac.compare_digest(supplied.encode("utf-8"), self.context.token.encode("utf-8")):
             return True
 
         self._send_error_json(HTTPStatus.UNAUTHORIZED, "トークンが一致しません")
@@ -1513,22 +1518,27 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         query = self.path.split("?", 1)[1] if "?" in self.path else ""
 
-        # Ingress 経由ではパスに接頭辞が付く
-        prefix = self.headers.get("X-Ingress-Path", "")
-        if prefix and path.startswith(prefix):
-            path = path[len(prefix):] or "/"
+        # Ingress 経由ではパスに接頭辞が付く（Ingress 側のみ受け付ける）
+        prefix = ""
+        if not self.require_token:
+            prefix = self.headers.get("X-Ingress-Path", "").rstrip("/")
+            if prefix and (path == prefix or path.startswith(prefix + "/")):
+                path = path[len(prefix):] or "/"
+
+        ui_enabled = not (self.require_token and self.context.token)
 
         try:
-            if method == "GET" and path in ("/", "/index.html"):
-                self._handle_app(prefix)
-                return
-            if method == "GET" and path == "/status":
-                self._handle_status(prefix)
-                return
-            static = STATIC_PATH_RE.match(path)
-            if method == "GET" and static:
-                self._handle_static(static.group(1))
-                return
+            if ui_enabled:
+                if method == "GET" and path in ("/", "/index.html"):
+                    self._handle_app(prefix)
+                    return
+                if method == "GET" and path == "/status":
+                    self._handle_status(prefix)
+                    return
+                static = STATIC_PATH_RE.match(path)
+                if method == "GET" and static:
+                    self._handle_static(static.group(1))
+                    return
             if method == "GET" and path == "/api/health":
                 self._handle_health()
                 return
@@ -1854,7 +1864,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
-        force = "force=1" in query
+        force = _query_flag(query, "force", "1")
         source = self._source_name()
         result, entry = self.context.store.put_blob(
             key, blob, version, event_count, source,
@@ -1915,7 +1925,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_events(self, query: str) -> None:
         as_text = wants_text(query)
-        q = self.context.bus.subscribe(is_ui="ui=1" in query)
 
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1925,6 +1934,10 @@ class Handler(BaseHTTPRequestHandler):
 
         # HTTP/1.1 でボディ長不定のため、この接続は close で終える
         self.close_connection = True
+        if self.command == "HEAD":
+            return
+
+        q = self.context.bus.subscribe(is_ui=_query_flag(query, "ui", "1"))
 
         try:
             self.wfile.write(b": connected\n\n")
@@ -1955,9 +1968,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "画面を読み込めません")
             return
 
-        base_json = json.dumps(prefix, ensure_ascii=False)
-        # script 要素を閉じられないよう JSON 内の HTML 記号をエスケープする
-        base_json = base_json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        base_json = _json_for_script(prefix)
         body = (
             template.replace("__BASE_PATH__", escape(prefix))
             .replace("__BASE_JSON__", base_json)
@@ -1980,6 +1991,16 @@ class Handler(BaseHTTPRequestHandler):
         entries = self.context.store.list_entries()
         body = render_status_page(entries, self.context, prefix).encode("utf-8")
         self._send(HTTPStatus.OK, body, "text/html; charset=utf-8")
+
+
+def _json_for_script(value: Any) -> str:
+    """script 要素を閉じられないよう JSON 内の HTML 記号をエスケープする。"""
+    return (
+        json.dumps(value, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
 
 
 def render_status_page(entries: list[Entry], context: Context, prefix: str) -> str:
@@ -2029,7 +2050,7 @@ def render_status_page(entries: list[Entry], context: Context, prefix: str) -> s
 <p class="sub">API: <code>{escape(prefix)}/api/services</code></p>
 <script>
 (function () {{
-  var base = {json.dumps(prefix)};
+  var base = {_json_for_script(prefix)};
   var live = document.getElementById("live");
   var pending = null;
 
@@ -2069,7 +2090,7 @@ def render_status_page(entries: list[Entry], context: Context, prefix: str) -> s
     if (data.summary) document.getElementById("clients").textContent = data.summary.subscribers;
 
     document.getElementById("list").innerHTML = rows
-      ? "<table><thead><tr><th>NID/TSID/SID</th><th class=num>番組数</th>"
+      ? "<table><thead><tr><th>NID/TSID/SID</th><th>局名</th><th class=num>番組数</th>"
         + "<th class=num>サイズ</th><th>最終更新</th><th>更新元</th></tr></thead>"
         + "<tbody>" + rows + "</tbody></table>"
       : '<div class="empty">まだ EPG を受信していません。</div>';
