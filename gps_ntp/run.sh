@@ -16,6 +16,11 @@ if bashio::var.true "${USE_PPS}" && [[ ! -c "${PPS_DEVICE}" ]]; then
 fi
 
 mkdir -p /data/chrony /data/chrony/log
+# 0.1.3 and earlier kept the drift file directly under /data. Move it once so
+# chrony keeps its learned frequency correction instead of starting over.
+if [[ -f /data/chrony.drift && ! -e /data/chrony/chrony.drift ]]; then
+    mv /data/chrony.drift /data/chrony/chrony.drift
+fi
 chown -R chrony:chrony /data/chrony
 rm -f /run/chrony/chronyd.pid
 

@@ -1,3 +1,24 @@
+## 1.5.0
+
+- **Behaviour change:** when a token is set, port 8077 no longer serves the
+  program guide or the status page; open them from the Ingress panel. The API
+  is unchanged. Without a token nothing changes.
+- Compare tokens in constant time, honour `X-Ingress-Path` only on the Ingress
+  server, and parse query flags exactly (`format=text`, `force=1`, `ui=1`).
+- Answer `HEAD /api/events` without subscribing to the event stream.
+- Fixed the status page missing its station name column header, and escape
+  the base path embedded in its script.
+- Fixed races between reading a service or logo and replacing it, stale guide
+  cache entries after an update, and purged services lingering in the guide
+  and metadata.
+- `If-None-Match` now uses weak ETag comparison and accepts lists and `*`.
+- Out-of-range dates no longer raise `OverflowError`; ARIB logos with 1, 2 or
+  4-bit palettes get a palette of the right size.
+- Guide: before 4 a.m. "today" means the previous broadcast day; "now" scrolls
+  to the current time after switching days; the headers stay aligned after a
+  redraw; a slow programme detail no longer overwrites a newer one; the layout
+  is redrawn when crossing the narrow-screen breakpoint.
+
 ## 1.4.6
 
 - Make the guide much cheaper to serve. EPG data is now parsed in the
