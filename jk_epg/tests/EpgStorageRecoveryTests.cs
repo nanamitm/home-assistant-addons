@@ -60,11 +60,11 @@ public sealed class EpgStorageRecoveryTests
             var start = DateTimeOffset.UtcNow.AddHours(1);
             storage.SavePrograms("jk1", new[]
             {
-                new EpgProgram("Original", start, start.AddHours(1), "tver"),
+                new EpgProgram("Original", start, start.AddHours(1), "tver", null, null),
             });
             storage.SavePrograms("jk1", new[]
             {
-                new EpgProgram("Rescheduled", start.AddMinutes(15), start.AddHours(1), "tver"),
+                new EpgProgram("Rescheduled", start.AddMinutes(15), start.AddHours(1), "tver", null, null),
             });
 
             var programs = storage.QueryPrograms(start.AddMinutes(-5), start.AddHours(2));
