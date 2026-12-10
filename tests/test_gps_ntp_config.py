@@ -35,8 +35,10 @@ def test_addon_manifest():
 
 def test_renders_gpsd_shm_pps(tmp_path):
     result = render(tmp_path, options())
+    assert "driftfile /data/chrony/chrony.drift" in result
+    assert "dumpdir /data/chrony" in result
     assert "allow 192.168.0.0/16" in result
-    assert "refclock SHM 0" in result
+    assert "refclock SHM 0 refid GPS poll 2 offset 0.120000 noselect" in result
     assert "refclock SHM 1 refid PPS" in result
 
 
@@ -46,6 +48,24 @@ def test_renders_direct_pps(tmp_path):
     assert "refclock SHM 1" not in result
 
 
+def test_renders_without_pps_allows_empty_device_and_selects_gps(tmp_path):
+    result = render(tmp_path, options(use_pps=False, pps_device=""))
+    assert "refclock SHM 0 refid GPS poll 2 offset 0.120000\n" in result
+    assert "noselect" not in result
+    assert "refclock SHM 1" not in result
+    assert "refclock PPS" not in result
+
+
+def test_renders_logdir_under_chrony_data(tmp_path):
+    result = render(tmp_path, options(log_measurements=True))
+    assert "logdir /data/chrony/log" in result
+
+
 def test_rejects_invalid_network(tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         render(tmp_path, options(allow_network="allow all"))
+
+
+def test_rejects_pps_path_traversal(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError):
+        render(tmp_path, options(use_pps=True, pps_device="/dev/../etc/passwd"))

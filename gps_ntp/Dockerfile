@@ -3,7 +3,7 @@ FROM ${BUILD_FROM}
 
 LABEL io.hass.type="app"
 
-RUN apk add --no-cache chrony gpsd gpsd-clients
+RUN apk add --no-cache chrony gpsd gpsd-clients python3
 
 COPY rootfs /
 COPY run.sh /
